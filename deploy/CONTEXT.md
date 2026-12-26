@@ -27,14 +27,17 @@ A buyer or pharmacist checks a medicine (item code, pack details, bill, or a fre
   - Hybrid document search runs over 22 documents (`p3_search_documents`: full-text plus embeddings (LSA, or sentence-transformers if installed) plus an entity bonus).
   - An optional LLM answer is written by Claude when `ANTHROPIC_API_KEY` is set; otherwise a rule-based answer is used.
   - Endpoints are in `p3_endpoints` (column `server_name`), and the call audit is in `p3_source_calls`.
-- **GUI:** Streamlit, `phase3/app/gui.py`. Python dependencies: streamlit, psycopg2-binary, pandas, scikit-learn, joblib (and optionally anthropic and sentence-transformers). DB settings come from `phase3/app/asli_db.py` and the environment variables `ASLI_DB_HOST`, `ASLI_DB_PORT`, `ASLI_DB_NAME` (default `mediator_db`), `ASLI_DB_USER` and `ASLI_DB_PASSWORD`.
-- **Document indexer:** `phase3/app/phase3_index_documents.py`. It stores vectors in the mediator, so a restored dump already contains them. Re-run it only when `phase3/corpus/documents.json` changes.
+- **GUI:** Streamlit, `app/gui.py`. Python dependencies: streamlit, psycopg2-binary, pandas, scikit-learn, joblib (and optionally anthropic and sentence-transformers). DB settings come from `app/asli_db.py` and the environment variables `ASLI_DB_HOST`, `ASLI_DB_PORT`, `ASLI_DB_NAME` (default `mediator_db`), `ASLI_DB_USER` and `ASLI_DB_PASSWORD`.
+- **Document indexer:** `app/phase3_index_documents.py`. It stores vectors in the mediator, so a restored dump already contains them. Re-run it only when `documents/documents.json` changes.
 
 Repository layout (I'll upload it to the new project):
 ```
-phase1/ ...  phase2/ (step3..step6_refactor, asli_match/, live_noise/, data_v2/)
-phase3/ (sources/, mediator/, app/, corpus/, prompts/, demo_check/, README.md)
-deploy/ (the kit below)
+manufacturer/  distributor/  vendor/   one folder per source database
+mediator/      the integration layer
+common/        runs on every source: asli_match/, asli_ctx_core.sql
+app/  documents/   Streamlit app and the document corpus
+data/  tests/  docs/  archive/
+deploy/        the kit below
 ```
 
 ## 3. Current state of the databases
@@ -59,8 +62,8 @@ Why not managed Postgres (RDS / Supabase / Neon)? I can't drop extension files i
 | File | What it does |
 |---|---|
 | `docker-compose.yml` | the 6 services, named volumes per DB, healthchecks, `./dumps` mounted read-only |
-| `db/Dockerfile` | `FROM postgres:${PG_MAJOR}` + copies `phase2/step6_refactor/asli_match/{asli_match.control, asli_match--1.0.sql}` |
-| `app/Dockerfile` | installs `phase3/app/requirements.txt` + `anthropic`, runs `streamlit run gui.py` headless on 0.0.0.0:8501 |
+| `db/Dockerfile` | `FROM postgres:${PG_MAJOR}` + copies `common/asli_match/{asli_match.control, asli_match--1.0.sql}` |
+| `app/Dockerfile` | installs `app/requirements.txt` + `anthropic`, runs `streamlit run gui.py` headless on 0.0.0.0:8501 |
 | `Caddyfile` | `{$DOMAIN}` → `basic_auth` → `reverse_proxy app:8501` |
 | `.env.example` | `PG_MAJOR`, `PG_PASSWORD`, `DOMAIN`, `SITE_USER`, `SITE_PASSWORD_HASH` (`$` written as `$$`), `ANTHROPIC_API_KEY` |
 | `restore.sh` | starts the DBs, `pg_restore`s `dumps/<db>_db.dump` (sources first, mediator last), runs `repoint.sql`, then starts app + caddy |
@@ -90,7 +93,7 @@ SELECT version();   -- use the same major version as PG_MAJOR
 0. **Account hygiene:** MFA on root, an admin IAM Identity Center or IAM user (never use root keys), budget alerts, billing alarm.
 1. **Manual deploy:** EC2 (t4g.small or t3.small, 20 GB gp3), security group (22 from my IP only, 80, 443), Elastic IP, DuckDNS or Route 53 domain, install Docker, run `restore.sh`.
 2. **Infrastructure as Code:** rebuild stage 1 with **Terraform** (VPC, subnet, SG, EC2, EIP, IAM instance role, `user_data`/cloud-init that installs Docker and starts the stack), with remote state in S3. Goal: `terraform destroy` then `apply` brings everything back.
-3. **CI/CD:** GitHub repo plus **GitHub Actions**: build the images, run a smoke test (bring up the compose stack in CI with small dumps; run the `phase3/demo_check/*_smoke_test.sql` checks), push to **ECR** using **OIDC** (no long-lived keys), deploy via **SSM Run Command**.
+3. **CI/CD:** GitHub repo plus **GitHub Actions**: build the images, run a smoke test (bring up the compose stack in CI with small dumps; run the `tests/*_smoke_test.sql` checks), push to **ECR** using **OIDC** (no long-lived keys), deploy via **SSM Run Command**.
 4. **Operations:** nightly `pg_dump` to **S3** with lifecycle rules plus a tested restore; **CloudWatch** agent (logs, disk and memory alarms); **SSM Session Manager** instead of SSH; secrets in **SSM Parameter Store** instead of `.env`.
 5. **Optional, containers at scale:** k3s on the instance with a Helm chart, Prometheus and Grafana; or the app on ECS Fargate. Avoid EKS on credits.
 
